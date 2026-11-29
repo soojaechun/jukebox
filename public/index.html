@@ -82,7 +82,7 @@
 
   <!-- 입장 비밀번호 (서버에 비밀번호가 설정된 경우에만 보임) -->
   <section id="lock" class="card hidden">
-    <p style="margin-top:0">입장하려면 비밀번호를 입력해 주세요.</p>
+    <p style="margin-top:0" id="lockText">입장하려면 비밀번호를 입력해 주세요.</p>
     <form class="row" id="lockForm">
       <input type="password" id="pw" maxlength="100" autocomplete="current-password" placeholder="비밀번호">
       <button class="primary" id="pwBtn">입장</button>
@@ -161,15 +161,20 @@ async function post(url, body) {
     body: JSON.stringify({ ...body, clientId, host: isHost }),
   });
   const j = await r.json().catch(() => ({}));
-  if (r.status === 401) showLock();
+  if (r.status === 401) connect(); // 입장이 풀린 경우: 상태를 다시 확인해 비밀번호 화면으로
   if (!r.ok) throw new Error(j.error || '요청에 실패했습니다.');
   return j;
 }
 
 // ---- 입장 비밀번호 ----
 let es = null;
-function showLock() {
+let lockRole = 'room'; // 'room' = 입장 비밀번호, 'host' = 진행자 비밀번호
+function showLock(role) {
+  lockRole = role;
   if (es) { es.close(); es = null; }
+  $('lockText').textContent = role === 'host'
+    ? '재생 화면은 진행자만 열 수 있습니다. 진행자 비밀번호를 입력해 주세요.'
+    : '입장하려면 비밀번호를 입력해 주세요.';
   $('app').classList.add('hidden');
   $('lock').classList.remove('hidden');
   $('pw').focus();
@@ -182,7 +187,7 @@ $('lockForm').addEventListener('submit', async (ev) => {
     const r = await fetch('/api/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: $('pw').value }),
+      body: JSON.stringify({ password: $('pw').value, role: lockRole }),
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || '입장에 실패했습니다.');
@@ -354,7 +359,9 @@ async function connect() {
     setTimeout(connect, 3000); // 서버가 깨어나는 중일 수 있음
     return;
   }
-  if (info.locked) return showLock();
+  // 재생 화면은 진행자 비밀번호 하나로 입장까지 함께 처리
+  if (isHost && info.hostRequired && (info.hostLocked || info.locked)) return showLock('host');
+  if (info.locked) return showLock('room');
   $('lock').classList.add('hidden');
   $('app').classList.remove('hidden');
   showShare(info);

@@ -21,17 +21,22 @@ function loadApiKey() {
 const API_KEY = loadApiKey();
 
 // 입장 비밀번호: 환경변수 ROOM_PASSWORD 또는 room-password.txt 파일. 비어 있으면 누구나 입장.
-function loadPassword() {
-  if (process.env.ROOM_PASSWORD) return process.env.ROOM_PASSWORD.trim();
+function loadPassword(envName, fileName) {
+  if (process.env[envName]) return process.env[envName].trim();
   try {
-    return fs.readFileSync(path.join(__dirname, 'room-password.txt'), 'utf8').trim();
+    return fs.readFileSync(path.join(__dirname, fileName), 'utf8').trim();
   } catch {
     return '';
   }
 }
-const PASSWORD = loadPassword();
+const PASSWORD = loadPassword('ROOM_PASSWORD', 'room-password.txt');
+// 진행자 비밀번호: 환경변수 HOST_PASSWORD 또는 host-password.txt 파일.
+// 설정하면 재생 화면, 건너뛰기, 남의 곡 삭제는 진행자만 가능. 비어 있으면 재생 화면을 연 누구나 진행자.
+const HOST_PASSWORD = loadPassword('HOST_PASSWORD', 'host-password.txt');
 // 브라우저 쿠키에는 비밀번호 대신 이 값을 저장 (비밀번호를 바꾸면 모두 다시 입력해야 함)
-const AUTH_TOKEN = PASSWORD ? crypto.createHmac('sha256', PASSWORD).update('jukebox-auth').digest('hex') : '';
+const tokenFor = (pw, label) => (pw ? crypto.createHmac('sha256', pw).update(label).digest('hex') : '');
+const AUTH_TOKEN = tokenFor(PASSWORD, 'jukebox-auth');
+const HOST_TOKEN = tokenFor(HOST_PASSWORD, 'jukebox-host');
 
 const safeEqual = (a, b) => {
   const x = crypto.createHash('sha256').update(String(a)).digest();
@@ -39,10 +44,21 @@ const safeEqual = (a, b) => {
   return crypto.timingSafeEqual(x, y);
 };
 
+function cookie(req, name) {
+  const m = new RegExp(`(?:^|;\\s*)${name}=([0-9a-f]+)`).exec(req.headers.cookie || '');
+  return m ? m[1] : '';
+}
+
+// 진행자 비밀번호로 들어온 사람인가 (진행자 비밀번호가 없으면 항상 false)
+const hasHostCookie = (req) => !!HOST_PASSWORD && safeEqual(cookie(req, 'host'), HOST_TOKEN);
+
+// 진행자 권한이 있는가 (진행자 비밀번호가 없으면 누구나 진행자)
+const isHost = (req) => !HOST_PASSWORD || hasHostCookie(req);
+
+// 입장할 수 있는가 (진행자 비밀번호로 들어온 사람은 입장 비밀번호 없이도 가능)
 function isAuthed(req) {
   if (!PASSWORD) return true;
-  const m = /(?:^|;\s*)auth=([0-9a-f]+)/.exec(req.headers.cookie || '');
-  return !!m && safeEqual(m[1], AUTH_TOKEN);
+  return safeEqual(cookie(req, 'auth'), AUTH_TOKEN) || hasHostCookie(req);
 }
 
 // 비밀번호 대입 시도 방지: 같은 주소에서 10분에 10번까지만 틀릴 수 있음
@@ -213,17 +229,19 @@ const api = {
   },
 
   // 본인이 신청한 곡이거나 재생 화면에서 요청한 경우에만 삭제
-  async 'POST /api/remove'(body) {
+  async 'POST /api/remove'(body, req) {
     const i = queue.findIndex((it) => it.id === body.id);
     if (i === -1) return { ok: true };
-    if (!body.host && queue[i].ownerId !== String(body.clientId || '')) throw new UserError('본인이 신청한 곡만 지울 수 있습니다.');
+    const asHost = !!body.host && isHost(req);
+    if (!asHost && queue[i].ownerId !== String(body.clientId || '')) throw new UserError('본인이 신청한 곡만 지울 수 있습니다.');
     queue.splice(i, 1);
     broadcast();
     return { ok: true };
   },
 
   // 재생 화면이 "지금 곡(id)이 끝났다/건너뛴다"고 알림. id 가 다르면 이미 넘어간 것이므로 무시.
-  async 'POST /api/next'(body) {
+  async 'POST /api/next'(body, req) {
+    if (!isHost(req)) throw new UserError('진행자만 곡을 넘길 수 있습니다.');
     if (current && body.id === current.id) {
       advance();
       broadcast();
@@ -233,19 +251,30 @@ const api = {
 
   async 'GET /api/info'(body, req) {
     const ok = isAuthed(req);
-    return { locked: !ok, addresses: ok ? lanAddresses() : [], searchEnabled: !!API_KEY };
+    return {
+      locked: !ok,
+      hostRequired: !!HOST_PASSWORD,
+      hostLocked: !isHost(req),
+      addresses: ok ? lanAddresses() : [],
+      searchEnabled: !!API_KEY,
+    };
   },
 
+  // role 이 'host' 면 진행자 비밀번호, 아니면 입장 비밀번호를 확인
   async 'POST /api/login'(body, req, res) {
     const ip = clientIp(req);
     if (tooManyFailures(ip)) throw new UserError('여러 번 틀렸습니다. 10분 뒤에 다시 시도해 주세요.');
-    if (PASSWORD && !safeEqual(String(body.password || ''), PASSWORD)) {
+    const asHost = body.role === 'host';
+    const expected = asHost ? HOST_PASSWORD : PASSWORD;
+    if (expected && !safeEqual(String(body.password || ''), expected)) {
       recordFailure(ip);
       throw new UserError('비밀번호가 맞지 않습니다.');
     }
-    if (PASSWORD) {
+    if (expected) {
       const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
-      res.setHeader('Set-Cookie', `auth=${AUTH_TOKEN}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${secure}`);
+      const name = asHost ? 'host' : 'auth';
+      const token = asHost ? HOST_TOKEN : AUTH_TOKEN;
+      res.setHeader('Set-Cookie', `${name}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${secure}`);
     }
     return { ok: true };
   },
@@ -310,5 +339,6 @@ server.on('listening', () => {
   for (const a of lanAddresses()) console.log(`  신청 화면 (같은 와이파이의 다른 기기):      ${a}`);
   console.log(`\n  제목 검색: ${API_KEY ? '사용 가능' : '꺼짐 (youtube-api-key.txt 에 API 키를 넣으면 켜집니다)'}`);
   console.log(`  입장 비밀번호: ${PASSWORD ? '켜짐' : '꺼짐 (room-password.txt 에 비밀번호를 넣으면 켜집니다)'}`);
+  console.log(`  진행자 비밀번호: ${HOST_PASSWORD ? '켜짐' : '꺼짐 (host-password.txt 에 비밀번호를 넣으면 켜집니다)'}`);
   console.log('  끄려면 Ctrl+C');
 });
