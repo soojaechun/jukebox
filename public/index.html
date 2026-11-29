@@ -18,9 +18,7 @@
     --accent-hover: #c9a8ff;
     --accent-ink: #160a26;     /* 포인트 색 위에 올라가는 글자 */
     --danger: #ff6b8b;
-    --chrome: 270px;           /* 왼쪽 카드에서 영상 말고 나머지가 차지하는 높이 (신청 화면) */
   }
-  body.host { --chrome: 400px; } /* 재생 화면은 조작 버튼만큼 더 큼 */
   * { box-sizing: border-box; }
   html, body { height: 100%; }
   body {
@@ -55,30 +53,33 @@
     border: 1px solid var(--line);
   }
   .layout { display: grid; gap: 24px; grid-template-columns: 1fr; align-items: start; }
-  @media (min-width: 900px) {
-    /* 큰 화면: 창을 거의 가득 채우되, 왼쪽 카드가 창 높이를 넘지 않을 만큼만 넓힘 */
-    main {
-      max-width: max(900px, min(1760px, calc(((100vh - var(--chrome)) * 1.778 + 56px) * 1.75)));
-      padding: 24px 28px;
-    }
-    .glass { padding: 28px; border-radius: 32px; }
-    .layout { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 28px; align-items: stretch; }
-    /* 오른쪽 카드는 왼쪽과 같은 높이로 늘리고, 곡이 많으면 목록 안에서 스크롤 */
-    .side { display: flex; flex-direction: column; max-height: calc(100vh - 48px); }
-    .side #queue { flex: 1; min-height: 120px; overflow-y: auto; }
-    h2 { font-size: 15px; }
-    input[type=text], input[type=password], .btn { padding: 14px 18px; font-size: 17px; }
-    #queue li, #results li { padding: 10px; gap: 14px; }
-    .thumb { width: 112px; }
-    .title { font-size: 17px; }
-    .sub { font-size: 14px; }
-    .num { width: 24px; font-size: 17px; }
-    .mini { width: 38px; height: 38px; font-size: 16px; }
-    #nowTitle { font-size: clamp(26px, 2.2vw, 38px); }
-    #nowBy { font-size: 18px; }
-    .meta { padding-top: 22px; }
-    #share { font-size: 22px; }
-  }
+  /* ---- 큰 화면(가로로 넓은 창): 고정 크기 무대를 만들고 창에 맞춰 통째로 확대·축소 ----
+     어떤 모니터·배율에서도 배치와 비율이 똑같이 보이게 함. 크기 계산은 아래 fitStage() */
+  body.stage { overflow: hidden; }
+  body.stage main { max-width: none; height: 100vh; min-height: 0; padding: 0; display: grid; place-items: center; }
+  body.stage #app { width: 1760px; height: 866px; }
+  body.stage .glass { padding: 28px; border-radius: 32px; }
+  body.stage .layout { grid-template-columns: 979px 753px; gap: 28px; align-items: start; }
+  /* 오른쪽 카드는 무대 높이를 채우고, 곡이 많으면 목록 안에서 스크롤 */
+  body.stage .side { display: flex; flex-direction: column; height: 866px; }
+  body.stage .side #queue { flex: 1; min-height: 0; overflow-y: auto; }
+  /* 재생 화면: 왼쪽 카드도 무대 높이를 채우고 조작 버튼을 아래에 붙임 (양쪽 카드 높이를 맞춤) */
+  body.stage.host .layout > div > .glass { height: 866px; display: flex; flex-direction: column; }
+  body.stage.host #hostControls { margin-top: auto; }
+  body.stage h2 { font-size: 15px; }
+  body.stage input[type=text], body.stage .btn { padding: 14px 18px; font-size: 17px; }
+  body.stage #queue li, body.stage #results li { padding: 10px; gap: 14px; }
+  body.stage .thumb { width: 112px; }
+  body.stage .title { font-size: 17px; }
+  body.stage .sub { font-size: 14px; }
+  body.stage .num { width: 24px; font-size: 17px; }
+  body.stage .mini { width: 38px; height: 38px; font-size: 16px; }
+  body.stage #nowTitle { font-size: 34px; }
+  body.stage #nowBy { font-size: 18px; }
+  body.stage .meta { padding-top: 22px; }
+  body.stage #share { font-size: 22px; }
+  /* 세로로 긴 큰 화면(태블릿 세로 등)에서는 쌓인 배치가 너무 넓어지지 않게 */
+  body:not(.stage) main { max-width: 760px; }
 
   /* ---- 왼쪽: 플레이어 카드 ---- */
   .art {
@@ -616,6 +617,17 @@ async function connect() {
     if (isHost) syncPlayer();
   };
 }
+// ---- 화면 맞춤: 가로로 넓은 창에서는 1760x866 무대를 창 크기에 맞게 통째로 확대·축소 ----
+const STAGE_W = 1760, STAGE_H = 866, STAGE_MARGIN = 56;
+function fitStage() {
+  const w = document.documentElement.clientWidth, h = window.innerHeight;
+  const on = w >= 900 && w >= h;
+  document.body.classList.toggle('stage', on);
+  $('app').style.zoom = on ? Math.min(w / (STAGE_W + STAGE_MARGIN), h / (STAGE_H + STAGE_MARGIN)) : '';
+}
+window.addEventListener('resize', fitStage);
+fitStage();
+
 render();
 connect();
 </script>
