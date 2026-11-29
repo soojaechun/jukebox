@@ -240,6 +240,20 @@ const api = {
   },
 
   // 재생 화면이 "지금 곡(id)이 끝났다/건너뛴다"고 알림. id 가 다르면 이미 넘어간 것이므로 무시.
+  // 대기열 순서 변경 (진행자 전용): id 의 곡을 to 번째(0부터) 자리로 옮김
+  async 'POST /api/move'(body, req) {
+    if (!body.host || !isHost(req)) throw new UserError('진행자만 순서를 바꿀 수 있습니다.');
+    const from = queue.findIndex((it) => it.id === body.id);
+    if (from === -1) return { ok: true };
+    const to = Math.max(0, Math.min(queue.length - 1, Math.trunc(Number(body.to)) || 0));
+    if (to !== from) {
+      const [item] = queue.splice(from, 1);
+      queue.splice(to, 0, item);
+      broadcast();
+    }
+    return { ok: true };
+  },
+
   async 'POST /api/next'(body, req) {
     if (!isHost(req)) throw new UserError('진행자만 곡을 넘길 수 있습니다.');
     if (current && body.id === current.id) {

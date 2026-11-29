@@ -105,7 +105,10 @@
     </div>
     <div id="hostBar">
       <span id="share" class="muted"></span>
-      <button id="skipBtn" disabled>다음 곡으로 넘기기</button>
+      <span class="row">
+        <button id="pauseBtn" disabled>일시정지</button>
+        <button id="skipBtn" disabled>다음 곡으로 넘기기</button>
+      </span>
     </div>
   </section>
 
@@ -226,6 +229,23 @@ function render() {
     const info = el('div', 'info');
     info.append(el('div', 'title', it.title), el('div', 'muted', '신청: ' + it.by));
     li.append(el('span', 'num', String(i + 1)), info);
+    if (isHost) {
+      // 순서 변경: 맨 위로 / 한 칸 위 / 한 칸 아래
+      const move = (label, title, to, disabled) => {
+        const b = el('button', 'small', label);
+        b.title = title;
+        b.setAttribute('aria-label', title);
+        b.disabled = disabled;
+        b.onclick = () => post('/api/move', { id: it.id, to }).catch((e) => setMsg(e.message, true));
+        return b;
+      };
+      const last = state.queue.length - 1;
+      li.append(
+        move('⤒', '맨 위로', 0, i === 0),
+        move('▲', '위로', i - 1, i === 0),
+        move('▼', '아래로', i + 1, i === last),
+      );
+    }
     if (isHost || mine.has(it.id)) {
       const b = el('button', 'small', '삭제');
       b.onclick = () => post('/api/remove', { id: it.id }).catch((e) => setMsg(e.message, true));
@@ -235,6 +255,17 @@ function render() {
   });
 
   $('skipBtn').disabled = !state.current;
+  updatePauseBtn();
+}
+
+// 일시정지 버튼: 플레이어의 실제 상태에 맞춰 글자를 바꿈
+function isPaused() {
+  return playerReady && player.getPlayerState() === YT.PlayerState.PAUSED;
+}
+function updatePauseBtn() {
+  if (!isHost) return;
+  $('pauseBtn').disabled = !playerReady || !state.current;
+  $('pauseBtn').textContent = isPaused() ? '계속 재생' : '일시정지';
 }
 
 // ---- 곡 신청 ----
@@ -315,6 +346,7 @@ function startPlayer() {
         },
         onStateChange(e) {
           if (e.data === YT.PlayerState.ENDED) finished(loadedId);
+          updatePauseBtn();
         },
         onError() {
           // 삭제됐거나 외부 재생이 막힌 영상: 잠시 뒤 다음 곡으로
@@ -339,6 +371,11 @@ if (isHost) {
   $('hostOnly').classList.remove('hidden');
   $('startBtn').onclick = startPlayer;
   $('skipBtn').onclick = () => finished(state.current && state.current.id);
+  $('pauseBtn').onclick = () => {
+    if (!playerReady) return;
+    if (isPaused()) player.playVideo();
+    else player.pauseVideo();
+  };
 }
 
 function showShare(info) {
