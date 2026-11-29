@@ -20,6 +20,48 @@ function loadApiKey() {
 }
 const API_KEY = loadApiKey();
 
+// 입장 비밀번호: 환경변수 ROOM_PASSWORD 또는 room-password.txt 파일. 비어 있으면 누구나 입장.
+function loadPassword() {
+  if (process.env.ROOM_PASSWORD) return process.env.ROOM_PASSWORD.trim();
+  try {
+    return fs.readFileSync(path.join(__dirname, 'room-password.txt'), 'utf8').trim();
+  } catch {
+    return '';
+  }
+}
+const PASSWORD = loadPassword();
+// 브라우저 쿠키에는 비밀번호 대신 이 값을 저장 (비밀번호를 바꾸면 모두 다시 입력해야 함)
+const AUTH_TOKEN = PASSWORD ? crypto.createHmac('sha256', PASSWORD).update('jukebox-auth').digest('hex') : '';
+
+const safeEqual = (a, b) => {
+  const x = crypto.createHash('sha256').update(String(a)).digest();
+  const y = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(x, y);
+};
+
+function isAuthed(req) {
+  if (!PASSWORD) return true;
+  const m = /(?:^|;\s*)auth=([0-9a-f]+)/.exec(req.headers.cookie || '');
+  return !!m && safeEqual(m[1], AUTH_TOKEN);
+}
+
+// 비밀번호 대입 시도 방지: 같은 주소에서 10분에 10번까지만 틀릴 수 있음
+const failures = new Map();
+function clientIp(req) {
+  return String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '';
+}
+function tooManyFailures(ip) {
+  const f = failures.get(ip);
+  return !!f && f.until > Date.now() && f.count >= 10;
+}
+function recordFailure(ip) {
+  const now = Date.now();
+  const f = failures.get(ip);
+  if (!f || f.until <= now) failures.set(ip, { count: 1, until: now + 10 * 60_000 });
+  else f.count++;
+  if (failures.size > 5000) failures.clear();
+}
+
 // ---- 상태 (메모리에만 보관: 서버를 끄면 초기화) ----
 let current = null; // { id, videoId, title, by }
 let queue = [];     // 같은 형태 + ownerId (ownerId 는 클라이언트에 보내지 않음)
@@ -189,10 +231,28 @@ const api = {
     return { ok: true };
   },
 
-  async 'GET /api/info'() {
-    return { addresses: lanAddresses(), searchEnabled: !!API_KEY };
+  async 'GET /api/info'(body, req) {
+    const ok = isAuthed(req);
+    return { locked: !ok, addresses: ok ? lanAddresses() : [], searchEnabled: !!API_KEY };
+  },
+
+  async 'POST /api/login'(body, req, res) {
+    const ip = clientIp(req);
+    if (tooManyFailures(ip)) throw new UserError('여러 번 틀렸습니다. 10분 뒤에 다시 시도해 주세요.');
+    if (PASSWORD && !safeEqual(String(body.password || ''), PASSWORD)) {
+      recordFailure(ip);
+      throw new UserError('비밀번호가 맞지 않습니다.');
+    }
+    if (PASSWORD) {
+      const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+      res.setHeader('Set-Cookie', `auth=${AUTH_TOKEN}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${secure}`);
+    }
+    return { ok: true };
   },
 };
+
+// 비밀번호 없이도 쓸 수 있는 주소
+const PUBLIC_API = new Set(['GET /api/info', 'POST /api/login']);
 
 const page = path.join(__dirname, 'public', 'index.html');
 
@@ -203,6 +263,9 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
     return fs.createReadStream(page).pipe(res);
   }
+
+  if (pathname.startsWith('/api/') && !PUBLIC_API.has(`${req.method} ${pathname}`) && !isAuthed(req))
+    return sendJson(res, 401, { error: '비밀번호를 입력해 주세요.' });
 
   if (req.method === 'GET' && pathname === '/api/events') {
     res.writeHead(200, {
@@ -220,7 +283,7 @@ const server = http.createServer(async (req, res) => {
   if (!handler) return sendJson(res, 404, { error: '없는 주소입니다.' });
   try {
     const body = req.method === 'POST' ? await readBody(req) : {};
-    sendJson(res, 200, await handler(body));
+    sendJson(res, 200, await handler(body, req, res));
   } catch (e) {
     if (e instanceof UserError) return sendJson(res, 400, { error: e.message });
     console.error(e);
@@ -246,5 +309,6 @@ server.on('listening', () => {
   console.log(`  재생 화면 (스피커 연결된 이 PC에서 열기):  http://localhost:${PORT}/host`);
   for (const a of lanAddresses()) console.log(`  신청 화면 (같은 와이파이의 다른 기기):      ${a}`);
   console.log(`\n  제목 검색: ${API_KEY ? '사용 가능' : '꺼짐 (youtube-api-key.txt 에 API 키를 넣으면 켜집니다)'}`);
+  console.log(`  입장 비밀번호: ${PASSWORD ? '켜짐' : '꺼짐 (room-password.txt 에 비밀번호를 넣으면 켜집니다)'}`);
   console.log('  끄려면 Ctrl+C');
 });

@@ -27,11 +27,11 @@
   .muted { color: var(--muted); font-size: 14px; }
   .hidden { display: none !important; }
 
-  input[type=text] {
+  input[type=text], input[type=password] {
     width: 100%; padding: 12px; font: inherit; color: inherit;
     background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
   }
-  input[type=text]:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  input[type=text]:focus, input[type=password]:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
   button {
     font: inherit; font-weight: 600; cursor: pointer; border-radius: 8px;
     padding: 12px 16px; border: 1px solid var(--line); background: var(--soft); color: var(--text);
@@ -80,6 +80,18 @@
 <main>
   <h1 id="heading">신청곡 대기열</h1>
 
+  <!-- 입장 비밀번호 (서버에 비밀번호가 설정된 경우에만 보임) -->
+  <section id="lock" class="card hidden">
+    <p style="margin-top:0">입장하려면 비밀번호를 입력해 주세요.</p>
+    <form class="row" id="lockForm">
+      <input type="password" id="pw" maxlength="100" autocomplete="current-password" placeholder="비밀번호">
+      <button class="primary" id="pwBtn">입장</button>
+    </form>
+    <div id="lockMsg" class="muted" style="min-height:22px;margin-top:8px"></div>
+  </section>
+
+  <div id="app" class="hidden">
+
   <!-- 재생 화면 전용 -->
   <section id="hostOnly" class="hidden">
     <div id="playerWrap">
@@ -113,6 +125,7 @@
 
   <h2 id="queueHead">다음 곡</h2>
   <div class="card"><ul id="queue"></ul></div>
+  </div>
 </main>
 
 <script>
@@ -148,9 +161,39 @@ async function post(url, body) {
     body: JSON.stringify({ ...body, clientId, host: isHost }),
   });
   const j = await r.json().catch(() => ({}));
+  if (r.status === 401) showLock();
   if (!r.ok) throw new Error(j.error || '요청에 실패했습니다.');
   return j;
 }
+
+// ---- 입장 비밀번호 ----
+let es = null;
+function showLock() {
+  if (es) { es.close(); es = null; }
+  $('app').classList.add('hidden');
+  $('lock').classList.remove('hidden');
+  $('pw').focus();
+}
+$('lockForm').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  $('pwBtn').disabled = true;
+  $('lockMsg').textContent = '';
+  try {
+    const r = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: $('pw').value }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || '입장에 실패했습니다.');
+    $('pw').value = '';
+    connect();
+  } catch (e) {
+    $('lockMsg').textContent = e.message;
+  } finally {
+    $('pwBtn').disabled = false;
+  }
+});
 
 function setMsg(text, isError) {
   $('msg').textContent = text || '';
@@ -291,26 +334,40 @@ if (isHost) {
   $('hostOnly').classList.remove('hidden');
   $('startBtn').onclick = startPlayer;
   $('skipBtn').onclick = () => finished(state.current && state.current.id);
+}
+
+function showShare(info) {
+  if (!isHost) return;
   const isLocal = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
-  if (!isLocal) {
-    // 인터넷에 배포된 경우: 지금 접속한 주소가 곧 신청 주소
-    $('share').append('신청 주소: ', el('code', null, location.origin + '/'));
-  } else {
-    fetch('/api/info').then((r) => r.json()).then((info) => {
-      if (!info.addresses.length) return;
-      $('share').append('신청 주소: ', el('code', null, info.addresses[0]));
-    }).catch(() => {});
-  }
+  // 인터넷에 배포된 경우: 지금 접속한 주소가 곧 신청 주소
+  const addr = isLocal ? info.addresses[0] : location.origin + '/';
+  $('share').replaceChildren();
+  if (addr) $('share').append('신청 주소: ', el('code', null, addr));
 }
 
 // ---- 실시간 동기화 (끊기면 브라우저가 자동으로 다시 연결) ----
-const es = new EventSource('/api/events');
-es.onmessage = (e) => {
-  state = JSON.parse(e.data);
-  render();
-  if (isHost) syncPlayer();
-};
+async function connect() {
+  let info;
+  try {
+    info = await fetch('/api/info').then((r) => r.json());
+  } catch {
+    setTimeout(connect, 3000); // 서버가 깨어나는 중일 수 있음
+    return;
+  }
+  if (info.locked) return showLock();
+  $('lock').classList.add('hidden');
+  $('app').classList.remove('hidden');
+  showShare(info);
+  if (es) es.close();
+  es = new EventSource('/api/events');
+  es.onmessage = (e) => {
+    state = JSON.parse(e.data);
+    render();
+    if (isHost) syncPlayer();
+  };
+}
 render();
+connect();
 </script>
 </body>
 </html>

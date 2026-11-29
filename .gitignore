@@ -1,5 +1,6 @@
 # API 키는 절대 올리지 않음 (배포 환경에서는 환경 변수 YOUTUBE_API_KEY 사용)
 youtube-api-key.txt
+room-password.txt
 .env
 node_modules/
 .claude/
