@@ -156,7 +156,6 @@
   .btn:disabled { opacity: .5; cursor: default; }
   .row { display: flex; gap: 8px; }
   .row > input { flex: 1; min-width: 0; }
-  #name { margin-bottom: 8px; }
   #msg { min-height: 22px; margin-top: 8px; font-size: 14px; color: var(--ink-soft); }
   #msg.error, #lockMsg { color: var(--danger); }
 
@@ -247,7 +246,6 @@
     <!-- 오른쪽: 곡 신청과 대기열 -->
     <section class="glass side">
       <h2>곡 신청</h2>
-      <input type="text" id="name" placeholder="이름 (선택)" maxlength="20" autocomplete="off">
       <form class="row" id="addForm">
         <input type="text" id="input" maxlength="300" autocomplete="off">
         <button class="btn" id="addBtn">추가</button>
@@ -290,8 +288,6 @@ if (!clientId) {
   store.set('clientId', clientId);
 }
 const mine = new Set(JSON.parse(store.get('mine', '[]')));
-$('name').value = store.get('name', '');
-$('name').addEventListener('input', () => store.set('name', $('name').value));
 
 let state = { current: null, queue: [], repeat: 'off', searchEnabled: false };
 const REPEAT_LABEL = { off: '꺼짐', all: '전체 반복', one: '한 곡 반복' };
@@ -350,12 +346,12 @@ function setMsg(text, isError) {
 // ---- 화면 그리기 ----
 let shownVideo = null;
 function render() {
-  $('input').placeholder = state.searchEnabled ? '노래 제목 또는 유튜브 링크' : '유튜브 링크 붙여넣기';
+  $('input').placeholder = state.searchEnabled ? '노래 제목을 쓰거나 유튜브 링크를 붙여넣으세요' : '유튜브 링크를 붙여넣으세요';
 
   // 왼쪽 카드
   const cur = state.current;
   $('nowTitle').textContent = cur ? cur.title : '재생 중인 곡이 없습니다';
-  $('nowBy').textContent = cur ? `Now playing · 신청: ${cur.by}` : '첫 곡을 신청해 보세요.';
+  $('nowBy').textContent = cur ? 'Now playing' : '첫 곡을 신청해 보세요.';
   const vid = cur ? cur.videoId : null;
   if (vid !== shownVideo) {
     shownVideo = vid;
@@ -375,7 +371,7 @@ function render() {
   state.queue.forEach((it, i) => {
     const li = el('li');
     const info = el('div', 'info');
-    info.append(el('div', 'title', it.title), el('div', 'sub', '신청: ' + it.by));
+    info.append(el('div', 'title', it.title));
     li.append(el('span', 'num', String(i + 1)), thumbImg(it.videoId), info);
 
     const acts = el('div', 'acts');
@@ -403,7 +399,7 @@ function render() {
 
 // ---- 곡 신청 ----
 async function addVideo(payload) {
-  const { added } = await post('/api/add', { ...payload, name: $('name').value });
+  const { added } = await post('/api/add', payload);
   mine.add(added.id);
   store.set('mine', JSON.stringify([...mine].slice(-300)));
   $('input').value = '';
@@ -419,7 +415,8 @@ $('addForm').addEventListener('submit', async (ev) => {
   $('addBtn').disabled = true;
   $('results').replaceChildren();
   try {
-    if (/youtu\.?be/i.test(text)) {
+    // 유튜브 주소 모양이면 링크로, 아니면 노래 제목으로 처리
+    if (/(youtube\.com|youtu\.be|youtube-nocookie\.com)\//i.test(text)) {
       setMsg('추가하는 중…');
       await addVideo({ input: text });
     } else if (!state.searchEnabled) {
