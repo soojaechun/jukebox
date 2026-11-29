@@ -96,7 +96,9 @@
   #seek::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: var(--ink); }
   .times { display: flex; justify-content: space-between; font-size: 13px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
 
-  .controls { display: flex; align-items: center; justify-content: center; gap: 28px; margin-top: 6px; }
+  .controls { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
+  .ctl.on { background: rgba(74, 13, 92, .16); box-shadow: inset 0 0 0 2px var(--ink); }
+  #shuffleBtn svg, #repeatBtn svg { width: 26px; height: 26px; }
   .ctl {
     display: grid; place-items: center; width: 48px; height: 48px; padding: 0;
     border: 0; border-radius: 50%; background: transparent; color: var(--ink); cursor: pointer;
@@ -194,6 +196,9 @@
           <input type="range" id="seek" min="0" max="1000" value="0" disabled aria-label="재생 위치">
           <div class="times"><span id="tCur">0:00</span><span id="tDur">0:00</span></div>
           <div class="controls">
+            <button class="ctl" id="shuffleBtn" disabled title="대기열 섞기" aria-label="대기열 섞기">
+              <svg viewBox="0 0 24 24"><path d="M10.590 9.170 5.410 4 4 5.410l5.170 5.170 1.420-1.410zM14.500 4l2.040 2.040L4 18.590 5.410 20 17.960 7.460 20 9.500V4h-5.500zm.330 9.410-1.410 1.410 3.130 3.130L14.500 20H20v-5.500l-2.040 2.040-3.130-3.130z"/></svg>
+            </button>
             <button class="ctl" id="restartBtn" disabled title="처음부터" aria-label="처음부터">
               <svg viewBox="0 0 24 24"><path d="M6 5h2.5v14H6zM20 5v14L9.5 12z"/></svg>
             </button>
@@ -203,6 +208,9 @@
             </button>
             <button class="ctl" id="skipBtn" disabled title="다음 곡" aria-label="다음 곡">
               <svg viewBox="0 0 24 24"><path d="M15.500 5H18v14h-2.500zM4 5v14l10.500-7z"/></svg>
+            </button>
+            <button class="ctl" id="repeatBtn" title="반복: 꺼짐" aria-label="반복: 꺼짐" aria-pressed="false">
+              <svg viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/><path id="repeatOne" class="hidden" d="M13 15V9h-1l-2 1v1h1.500v4H13z"/></svg>
             </button>
           </div>
         </div>
@@ -258,7 +266,8 @@ const mine = new Set(JSON.parse(store.get('mine', '[]')));
 $('name').value = store.get('name', '');
 $('name').addEventListener('input', () => store.set('name', $('name').value));
 
-let state = { current: null, queue: [], searchEnabled: false };
+let state = { current: null, queue: [], repeat: 'off', searchEnabled: false };
+const REPEAT_LABEL = { off: '꺼짐', all: '전체 반복', one: '한 곡 반복' };
 
 async function post(url, body) {
   const r = await fetch(url, {
@@ -330,7 +339,8 @@ function render() {
   }
 
   // 오른쪽 대기열
-  $('queueHead').textContent = state.queue.length ? `다음 곡 (${state.queue.length})` : '다음 곡';
+  $('queueHead').textContent = (state.queue.length ? `다음 곡 (${state.queue.length})` : '다음 곡') +
+    (state.repeat !== 'off' ? ` · ${REPEAT_LABEL[state.repeat]}` : '');
   const list = $('queue');
   list.replaceChildren();
   if (!state.queue.length) list.append(el('li', 'empty', '대기 중인 곡이 없습니다.'));
@@ -422,8 +432,9 @@ function syncPlayer() {
   else player.stopVideo();
 }
 
-function finished(id) {
-  if (id) post('/api/next', { id }).catch(() => {});
+// drop: 재생할 수 없는 곡이라 전체 반복이어도 대기열에 다시 넣지 않음
+function finished(id, drop) {
+  if (id) post('/api/next', { id, drop: !!drop }).catch(() => {});
 }
 
 function isPaused() {
@@ -440,6 +451,13 @@ function updateControls() {
   if (!isHost) return;
   const active = playerReady && !!state.current;
   $('skipBtn').disabled = !state.current;
+  $('shuffleBtn').disabled = state.queue.length < 2;
+  const rep = `반복: ${REPEAT_LABEL[state.repeat]}`;
+  $('repeatBtn').title = rep;
+  $('repeatBtn').setAttribute('aria-label', rep);
+  $('repeatBtn').setAttribute('aria-pressed', String(state.repeat !== 'off'));
+  $('repeatBtn').classList.toggle('on', state.repeat !== 'off');
+  $('repeatOne').classList.toggle('hidden', state.repeat !== 'one');
   $('pauseBtn').disabled = $('restartBtn').disabled = $('seek').disabled = !active;
   const paused = isPaused();
   $('icoPlay').classList.toggle('hidden', !paused);
@@ -477,14 +495,17 @@ function startPlayer() {
           setInterval(updateProgress, 500);
         },
         onStateChange(e) {
-          if (e.data === YT.PlayerState.ENDED) finished(loadedId);
+          if (e.data === YT.PlayerState.ENDED) {
+            if (state.repeat === 'one') { player.seekTo(0, true); player.playVideo(); } // 한 곡 반복
+            else finished(loadedId);
+          }
           updateControls();
         },
         onError() {
           // 삭제됐거나 외부 재생이 막힌 영상: 잠시 뒤 다음 곡으로
           const id = loadedId;
           setMsg('재생할 수 없는 영상이라 다음 곡으로 넘어갑니다.', true);
-          setTimeout(() => finished(id), 2000);
+          setTimeout(() => finished(id, true), 2000);
         },
       },
     });
@@ -508,6 +529,13 @@ if (isHost) {
     if (!playerReady) return;
     if (isPaused()) player.playVideo();
     else player.pauseVideo();
+  };
+  $('shuffleBtn').onclick = () =>
+    post('/api/shuffle', {}).then(() => setMsg('대기열을 섞었습니다.')).catch((e) => setMsg(e.message, true));
+  // 누를 때마다 꺼짐 → 전체 반복 → 한 곡 반복 순으로 바뀜
+  $('repeatBtn').onclick = () => {
+    const mode = { off: 'all', all: 'one', one: 'off' }[state.repeat] || 'off';
+    post('/api/repeat', { mode }).then(() => setMsg(`반복: ${REPEAT_LABEL[mode]}`)).catch((e) => setMsg(e.message, true));
   };
   $('restartBtn').onclick = () => {
     if (!playerReady) return;

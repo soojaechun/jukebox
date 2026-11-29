@@ -81,11 +81,12 @@ function recordFailure(ip) {
 // ---- 상태 (메모리에만 보관: 서버를 끄면 초기화) ----
 let current = null; // { id, videoId, title, by }
 let queue = [];     // 같은 형태 + ownerId (ownerId 는 클라이언트에 보내지 않음)
+let repeat = 'off';  // 'off' | 'all'(끝난 곡을 대기열 맨 뒤로) | 'one'(지금 곡 계속 반복)
 const clients = new Set();
 
 const publicItem = (it) => it && { id: it.id, videoId: it.videoId, title: it.title, by: it.by };
 const snapshot = () =>
-  JSON.stringify({ current: publicItem(current), queue: queue.map(publicItem), searchEnabled: !!API_KEY });
+  JSON.stringify({ current: publicItem(current), queue: queue.map(publicItem), repeat, searchEnabled: !!API_KEY });
 
 function broadcast() {
   const msg = `data: ${snapshot()}\n\n`;
@@ -197,7 +198,10 @@ function lanAddresses() {
   return out;
 }
 
-function advance() {
+// 다음 곡으로. 전체 반복이면 방금 곡을 대기열 맨 뒤에 다시 넣음 (drop: 재생 불가 영상은 버림)
+function advance(drop) {
+  // 새 id 를 줘야 대기열에 한 곡뿐일 때도 재생 화면이 "새 곡"으로 알고 다시 재생함
+  if (current && repeat === 'all' && !drop) queue.push({ ...current, id: crypto.randomUUID() });
   current = queue.shift() || null;
 }
 
@@ -254,10 +258,30 @@ const api = {
     return { ok: true };
   },
 
+  // 대기열 섞기 (진행자 전용)
+  async 'POST /api/shuffle'(body, req) {
+    if (!body.host || !isHost(req)) throw new UserError('진행자만 대기열을 섞을 수 있습니다.');
+    for (let i = queue.length - 1; i > 0; i--) {
+      const j = crypto.randomInt(i + 1);
+      [queue[i], queue[j]] = [queue[j], queue[i]];
+    }
+    broadcast();
+    return { ok: true };
+  },
+
+  // 반복 방식 바꾸기 (진행자 전용)
+  async 'POST /api/repeat'(body, req) {
+    if (!body.host || !isHost(req)) throw new UserError('진행자만 반복 설정을 바꿀 수 있습니다.');
+    if (!['off', 'all', 'one'].includes(body.mode)) throw new UserError('잘못된 요청입니다.');
+    repeat = body.mode;
+    broadcast();
+    return { ok: true };
+  },
+
   async 'POST /api/next'(body, req) {
     if (!isHost(req)) throw new UserError('진행자만 곡을 넘길 수 있습니다.');
     if (current && body.id === current.id) {
-      advance();
+      advance(!!body.drop);
       broadcast();
     }
     return { ok: true };
