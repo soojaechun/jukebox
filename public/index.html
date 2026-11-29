@@ -66,6 +66,10 @@
   /* 재생 화면: 왼쪽 카드도 무대 높이를 채우고 조작 버튼을 아래에 붙임 (양쪽 카드 높이를 맞춤) */
   body.stage.host .layout > div > .glass { height: 866px; display: flex; flex-direction: column; }
   body.stage.host #hostControls { margin-top: auto; }
+  /* 신청 화면: 왼쪽 카드 높이가 기준. 오른쪽 카드는 그 높이에 맞추고(곡이 많아도 늘어나지 않음) 전체를 세로 가운데에 둠 */
+  body.stage:not(.host) #app { height: auto; position: relative; }
+  body.stage:not(.host) .side { position: absolute; top: 0; right: 0; bottom: 0; width: 753px; height: auto; }
+  body.stage:not(.host) #nowTitle { min-height: 2.5em; } /* 제목이 한 줄이든 두 줄이든 카드 높이가 같게 */
   body.stage h2 { font-size: 15px; }
   body.stage input[type=text], body.stage .btn { padding: 14px 18px; font-size: 17px; }
   body.stage #queue li, body.stage #results li { padding: 10px; gap: 14px; }
@@ -618,7 +622,8 @@ async function connect() {
   };
 }
 // ---- 화면 맞춤: 가로로 넓은 창에서는 1760x866 무대를 창 크기에 맞게 통째로 확대·축소 ----
-const STAGE_W = 1760, STAGE_H = 866, STAGE_MARGIN = 56;
+// 신청 화면은 조작 버튼이 없어 무대가 더 낮음 (왼쪽 카드 높이 720)
+const STAGE_W = 1760, STAGE_H = isHost ? 866 : 720, STAGE_MARGIN = 56;
 function fitStage() {
   const w = document.documentElement.clientWidth, h = window.innerHeight;
   const on = w >= 900 && w >= h;
