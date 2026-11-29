@@ -14,7 +14,9 @@
     --purple-1: #b85ac9;
     --purple-2: #8a2f9f;
     --danger: #b3123f;
+    --chrome: 270px;           /* 왼쪽 카드에서 영상 말고 나머지가 차지하는 높이 (신청 화면) */
   }
+  body.host { --chrome: 400px; } /* 재생 화면은 조작 버튼만큼 더 큼 */
   * { box-sizing: border-box; }
   html, body { height: 100%; }
   body {
@@ -49,9 +51,28 @@
   }
   .layout { display: grid; gap: 24px; grid-template-columns: 1fr; align-items: start; }
   @media (min-width: 900px) {
-    .layout { grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr); }
-    .side { max-height: calc(100vh - 110px); display: flex; flex-direction: column; }
-    .side #queue { overflow-y: auto; }
+    /* 큰 화면: 창을 거의 가득 채우되, 왼쪽 카드가 창 높이를 넘지 않을 만큼만 넓힘 */
+    main {
+      max-width: max(900px, min(1760px, calc(((100vh - var(--chrome)) * 1.778 + 56px) * 1.75)));
+      padding: 24px 28px;
+    }
+    .glass { padding: 28px; border-radius: 32px; }
+    .layout { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 28px; align-items: stretch; }
+    /* 오른쪽 카드는 왼쪽과 같은 높이로 늘리고, 곡이 많으면 목록 안에서 스크롤 */
+    .side { display: flex; flex-direction: column; max-height: calc(100vh - 48px); }
+    .side #queue { flex: 1; min-height: 120px; overflow-y: auto; }
+    h2 { font-size: 15px; }
+    input[type=text], input[type=password], .btn { padding: 14px 18px; font-size: 17px; }
+    #queue li, #results li { padding: 10px; gap: 14px; }
+    .thumb { width: 112px; }
+    .title { font-size: 17px; }
+    .sub { font-size: 14px; }
+    .num { width: 24px; font-size: 17px; }
+    .mini { width: 38px; height: 38px; font-size: 16px; }
+    #nowTitle { font-size: clamp(26px, 2.2vw, 38px); }
+    #nowBy { font-size: 18px; }
+    .meta { padding-top: 22px; }
+    #share { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); text-align: center; font-weight: 800; font-size: 18px; overflow-wrap: anywhere; }
   }
 
   /* ---- 왼쪽: 플레이어 카드 ---- */
@@ -111,7 +132,8 @@
   .ctl:disabled { opacity: .4; cursor: default; }
 
   #share { margin-top: 18px; text-align: center; color: #fff; font-weight: 700; font-size: 18px; letter-spacing: .01em; overflow-wrap: anywhere; }
-  #share small { display: block; font-weight: 500; font-size: 13px; opacity: .85; }
+  #share:empty { display: none; }
+  #share small { display: block; font-weight: 500; font-size: 13px; color: var(--ink-soft); }
 
   /* ---- 오른쪽: 신청과 대기열 ---- */
   h2 { font-size: 13px; font-weight: 700; color: var(--ink-soft); margin: 0 0 10px; letter-spacing: .04em; }
@@ -215,7 +237,6 @@
           </div>
         </div>
       </section>
-      <div id="share"></div>
     </div>
 
     <!-- 오른쪽: 곡 신청과 대기열 -->
@@ -231,6 +252,7 @@
 
       <h2 id="queueHead">다음 곡</h2>
       <ul id="queue"></ul>
+      <div id="share"></div>
     </section>
   </div>
 </main>
@@ -521,6 +543,7 @@ function startPlayer() {
 
 if (isHost) {
   document.title = '신청곡 대기열 · 재생 화면';
+  document.body.classList.add('host');
   $('hostControls').classList.remove('hidden');
   $('startOverlay').classList.remove('hidden');
   $('startBtn').onclick = startPlayer;
