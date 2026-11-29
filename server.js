@@ -1,0 +1,250 @@
+// 함께 듣는 신청곡 대기열 서버 (외부 패키지 없이 Node 18+ 만으로 실행)
+// 실행: node server.js   →  재생 화면: http://localhost:3000/host , 신청 화면: http://<PC주소>:3000/
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+
+let PORT = Number(process.env.PORT) || 3000;
+const MAX_QUEUE = 200;
+
+// 제목 검색용 YouTube Data API 키: 환경변수 또는 youtube-api-key.txt 파일
+function loadApiKey() {
+  if (process.env.YOUTUBE_API_KEY) return process.env.YOUTUBE_API_KEY.trim();
+  try {
+    return fs.readFileSync(path.join(__dirname, 'youtube-api-key.txt'), 'utf8').trim();
+  } catch {
+    return '';
+  }
+}
+const API_KEY = loadApiKey();
+
+// ---- 상태 (메모리에만 보관: 서버를 끄면 초기화) ----
+let current = null; // { id, videoId, title, by }
+let queue = [];     // 같은 형태 + ownerId (ownerId 는 클라이언트에 보내지 않음)
+const clients = new Set();
+
+const publicItem = (it) => it && { id: it.id, videoId: it.videoId, title: it.title, by: it.by };
+const snapshot = () =>
+  JSON.stringify({ current: publicItem(current), queue: queue.map(publicItem), searchEnabled: !!API_KEY });
+
+function broadcast() {
+  const msg = `data: ${snapshot()}\n\n`;
+  for (const res of clients) res.write(msg);
+}
+
+// ---- 유튜브 관련 ----
+const ID_RE = /^[\w-]{11}$/;
+
+function parseVideoId(input) {
+  const s = String(input || '').trim();
+  if (!/youtu\.?be/i.test(s)) return null;
+  let url;
+  try {
+    url = new URL(/^https?:\/\//i.test(s) ? s : 'https://' + s);
+  } catch {
+    return null;
+  }
+  const host = url.hostname.replace(/^(www\.|m\.|music\.)/, '');
+  let id = null;
+  if (host === 'youtu.be') id = url.pathname.split('/')[1];
+  else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+    if (url.pathname === '/watch') id = url.searchParams.get('v');
+    else {
+      const m = url.pathname.match(/^\/(shorts|embed|live|v)\/([\w-]{11})/);
+      if (m) id = m[2];
+    }
+  }
+  return id && ID_RE.test(id) ? id : null;
+}
+
+// 영상 제목 확인 (키 필요 없음). 없는 영상/외부 재생 금지 영상이면 오류.
+async function fetchTitle(videoId) {
+  const u = 'https://www.youtube.com/oembed?format=json&url=' +
+    encodeURIComponent('https://www.youtube.com/watch?v=' + videoId);
+  let r;
+  try {
+    r = await fetch(u, { signal: AbortSignal.timeout(8000) });
+  } catch {
+    return '제목을 불러오지 못한 영상';
+  }
+  if (r.status === 401 || r.status === 403) throw new UserError('이 영상은 외부 사이트 재생이 막혀 있어 추가할 수 없습니다.');
+  if (!r.ok) throw new UserError('영상을 찾을 수 없습니다. 링크를 확인해 주세요.');
+  const j = await r.json().catch(() => ({}));
+  return String(j.title || '제목 없음').slice(0, 200);
+}
+
+const decodeEntities = (s) =>
+  String(s)
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+
+async function searchVideos(q) {
+  if (!API_KEY) throw new UserError('제목 검색이 아직 설정되지 않았습니다. 유튜브 링크를 붙여넣어 주세요.');
+  const u = new URL('https://www.googleapis.com/youtube/v3/search');
+  u.search = new URLSearchParams({
+    part: 'snippet', type: 'video', videoEmbeddable: 'true', maxResults: '5', q, key: API_KEY,
+  });
+  const r = await fetch(u, { signal: AbortSignal.timeout(8000) });
+  if (r.status === 403) throw new UserError('오늘 검색 가능 횟수를 모두 썼거나 API 키에 문제가 있습니다. 링크로 추가해 주세요.');
+  if (!r.ok) throw new UserError('검색에 실패했습니다. 잠시 후 다시 시도해 주세요.');
+  const j = await r.json();
+  return (j.items || [])
+    .filter((it) => it.id && ID_RE.test(it.id.videoId || ''))
+    .map((it) => ({
+      videoId: it.id.videoId,
+      title: decodeEntities(it.snippet.title),
+      channel: decodeEntities(it.snippet.channelTitle || ''),
+      thumb: it.snippet.thumbnails?.default?.url || '',
+    }));
+}
+
+// ---- HTTP 도우미 ----
+class UserError extends Error {}
+
+function sendJson(res, status, obj) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(obj));
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', (c) => {
+      data += c;
+      if (data.length > 10_000) {
+        reject(new UserError('요청이 너무 큽니다.'));
+        req.destroy();
+      }
+    });
+    req.on('end', () => {
+      try {
+        resolve(data ? JSON.parse(data) : {});
+      } catch {
+        reject(new UserError('잘못된 요청입니다.'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function lanAddresses() {
+  const out = [];
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    // 가상 머신/WSL 용 가상 어댑터는 다른 기기에서 접속할 수 없으므로 제외
+    if (/vEthernet|WSL|Hyper-V|VirtualBox|VMware|Loopback/i.test(name)) continue;
+    for (const a of list || []) if (a.family === 'IPv4' && !a.internal) out.push(`http://${a.address}:${PORT}/`);
+  }
+  return out;
+}
+
+function advance() {
+  current = queue.shift() || null;
+}
+
+// ---- API ----
+const api = {
+  async 'POST /api/search'(body) {
+    const q = String(body.q || '').trim().slice(0, 100);
+    if (!q) throw new UserError('검색어를 입력해 주세요.');
+    return { results: await searchVideos(q) };
+  },
+
+  // input(링크) 또는 videoId(검색 결과에서 고른 것)로 추가
+  async 'POST /api/add'(body) {
+    const videoId = ID_RE.test(body.videoId || '') ? body.videoId : parseVideoId(body.input);
+    if (!videoId) throw new UserError('유튜브 링크가 아닙니다.');
+    if (queue.length >= MAX_QUEUE) throw new UserError('대기열이 가득 찼습니다.');
+    const title = await fetchTitle(videoId);
+    const item = {
+      id: crypto.randomUUID(),
+      videoId,
+      title,
+      by: String(body.name || '').trim().slice(0, 20) || '익명',
+      ownerId: String(body.clientId || '').slice(0, 64),
+    };
+    if (current) queue.push(item);
+    else current = item;
+    broadcast();
+    return { added: publicItem(item) };
+  },
+
+  // 본인이 신청한 곡이거나 재생 화면에서 요청한 경우에만 삭제
+  async 'POST /api/remove'(body) {
+    const i = queue.findIndex((it) => it.id === body.id);
+    if (i === -1) return { ok: true };
+    if (!body.host && queue[i].ownerId !== String(body.clientId || '')) throw new UserError('본인이 신청한 곡만 지울 수 있습니다.');
+    queue.splice(i, 1);
+    broadcast();
+    return { ok: true };
+  },
+
+  // 재생 화면이 "지금 곡(id)이 끝났다/건너뛴다"고 알림. id 가 다르면 이미 넘어간 것이므로 무시.
+  async 'POST /api/next'(body) {
+    if (current && body.id === current.id) {
+      advance();
+      broadcast();
+    }
+    return { ok: true };
+  },
+
+  async 'GET /api/info'() {
+    return { addresses: lanAddresses(), searchEnabled: !!API_KEY };
+  },
+};
+
+const page = path.join(__dirname, 'public', 'index.html');
+
+const server = http.createServer(async (req, res) => {
+  const { pathname } = new URL(req.url, 'http://x');
+
+  if (req.method === 'GET' && (pathname === '/' || pathname === '/host')) {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+    return fs.createReadStream(page).pipe(res);
+  }
+
+  if (req.method === 'GET' && pathname === '/api/events') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Connection: 'keep-alive',
+    });
+    res.write(`data: ${snapshot()}\n\n`);
+    clients.add(res);
+    req.on('close', () => clients.delete(res));
+    return;
+  }
+
+  const handler = api[`${req.method} ${pathname}`];
+  if (!handler) return sendJson(res, 404, { error: '없는 주소입니다.' });
+  try {
+    const body = req.method === 'POST' ? await readBody(req) : {};
+    sendJson(res, 200, await handler(body));
+  } catch (e) {
+    if (e instanceof UserError) return sendJson(res, 400, { error: e.message });
+    console.error(e);
+    sendJson(res, 500, { error: '서버 오류가 발생했습니다.' });
+  }
+});
+
+// 연결 유지용 신호 (프록시/브라우저가 끊지 않도록)
+setInterval(() => {
+  for (const res of clients) res.write(': ping\n\n');
+}, 25_000);
+
+// 포트가 이미 쓰이고 있으면 다음 번호로 시도
+let tries = 0;
+server.on('error', (e) => {
+  if (e.code === 'EADDRINUSE' && tries++ < 20) server.listen(++PORT, '0.0.0.0');
+  else throw e;
+});
+
+server.listen(PORT, '0.0.0.0');
+server.on('listening', () => {
+  console.log('신청곡 서버가 켜졌습니다.\n');
+  console.log(`  재생 화면 (스피커 연결된 이 PC에서 열기):  http://localhost:${PORT}/host`);
+  for (const a of lanAddresses()) console.log(`  신청 화면 (같은 와이파이의 다른 기기):      ${a}`);
+  console.log(`\n  제목 검색: ${API_KEY ? '사용 가능' : '꺼짐 (youtube-api-key.txt 에 API 키를 넣으면 켜집니다)'}`);
+  console.log('  끄려면 Ctrl+C');
+});

@@ -1,0 +1,12 @@
+{
+  "name": "jukebox",
+  "version": "1.0.0",
+  "private": true,
+  "description": "여러 명이 함께 쓰는 유튜브 신청곡 대기열",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

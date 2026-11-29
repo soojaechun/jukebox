@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>신청곡 대기열</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --card: #ffffff; --text: #1d1c1a; --muted: #6f6c66;
+    --line: #e4e1da; --accent: #d6402b; --accent-text: #ffffff; --soft: #f0ede6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #151413; --card: #1f1e1c; --text: #f0eeea; --muted: #a09c94;
+      --line: #34322e; --accent: #ef6a55; --accent-text: #1a0d0a; --soft: #2a2825;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.5 system-ui, "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
+  }
+  main { max-width: 720px; margin: 0 auto; padding: 20px 16px 60px; }
+  h1 { font-size: 22px; margin: 4px 0 16px; }
+  h2 { font-size: 14px; color: var(--muted); font-weight: 600; margin: 28px 0 8px; letter-spacing: .02em; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .hidden { display: none !important; }
+
+  input[type=text] {
+    width: 100%; padding: 12px; font: inherit; color: inherit;
+    background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+  }
+  input[type=text]:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  button {
+    font: inherit; font-weight: 600; cursor: pointer; border-radius: 8px;
+    padding: 12px 16px; border: 1px solid var(--line); background: var(--soft); color: var(--text);
+  }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: transparent; }
+  button.small { padding: 6px 10px; font-size: 13px; font-weight: 500; }
+  button:disabled { opacity: .5; cursor: default; }
+
+  .row { display: flex; gap: 8px; }
+  .row > input { flex: 1; min-width: 0; }
+  #name { margin-bottom: 8px; }
+  #msg { min-height: 22px; margin-top: 8px; font-size: 14px; }
+  #msg.error { color: var(--accent); }
+
+  #results { list-style: none; margin: 10px 0 0; padding: 0; }
+  #results li {
+    display: flex; gap: 10px; align-items: center; padding: 8px;
+    border-radius: 8px; cursor: pointer;
+  }
+  #results li:hover { background: var(--soft); }
+  #results img { width: 80px; height: 45px; object-fit: cover; border-radius: 4px; flex: none; background: var(--soft); }
+
+  .title { font-weight: 600; overflow-wrap: anywhere; }
+  #now .title { font-size: 18px; }
+
+  #queue { list-style: none; margin: 0; padding: 0; }
+  #queue li {
+    display: flex; gap: 12px; align-items: center; padding: 10px 2px;
+    border-bottom: 1px solid var(--line);
+  }
+  #queue li:last-child { border-bottom: 0; }
+  #queue .num { width: 22px; text-align: center; color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+  #queue .info { flex: 1; min-width: 0; }
+
+  #playerWrap { position: relative; aspect-ratio: 16 / 9; background: #000; border-radius: 12px; overflow: hidden; }
+  #playerWrap iframe, #player { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #startOverlay {
+    position: absolute; inset: 0; display: grid; place-items: center; text-align: center;
+    background: #000; color: #fff; padding: 16px;
+  }
+  #hostBar { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-top: 10px; flex-wrap: wrap; }
+  #share code { font-size: 15px; background: var(--soft); padding: 2px 6px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="heading">신청곡 대기열</h1>
+
+  <!-- 재생 화면 전용 -->
+  <section id="hostOnly" class="hidden">
+    <div id="playerWrap">
+      <div id="player"></div>
+      <div id="startOverlay">
+        <div>
+          <p>이 기기에서 소리가 재생됩니다.</p>
+          <button class="primary" id="startBtn">재생 시작</button>
+        </div>
+      </div>
+    </div>
+    <div id="hostBar">
+      <span id="share" class="muted"></span>
+      <button id="skipBtn" disabled>다음 곡으로 넘기기</button>
+    </div>
+  </section>
+
+  <h2>지금 재생 중</h2>
+  <div class="card" id="now"></div>
+
+  <h2>곡 신청</h2>
+  <div class="card">
+    <input type="text" id="name" placeholder="이름 (선택)" maxlength="20" autocomplete="off">
+    <form class="row" id="addForm">
+      <input type="text" id="input" maxlength="300" autocomplete="off">
+      <button class="primary" id="addBtn">추가</button>
+    </form>
+    <div id="msg" class="muted"></div>
+    <ul id="results"></ul>
+  </div>
+
+  <h2 id="queueHead">다음 곡</h2>
+  <div class="card"><ul id="queue"></ul></div>
+</main>
+
+<script>
+const isHost = location.pathname.startsWith('/host');
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+};
+
+// 브라우저별 식별값: 본인이 신청한 곡만 지울 수 있게 하는 용도
+const store = {
+  get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+};
+let clientId = store.get('clientId', '');
+if (!clientId) {
+  clientId = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now());
+  store.set('clientId', clientId);
+}
+const mine = new Set(JSON.parse(store.get('mine', '[]')));
+$('name').value = store.get('name', '');
+$('name').addEventListener('input', () => store.set('name', $('name').value));
+
+let state = { current: null, queue: [], searchEnabled: false };
+
+async function post(url, body) {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...body, clientId, host: isHost }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || '요청에 실패했습니다.');
+  return j;
+}
+
+function setMsg(text, isError) {
+  $('msg').textContent = text || '';
+  $('msg').className = isError ? 'error' : 'muted';
+}
+
+// ---- 화면 그리기 ----
+function render() {
+  $('input').placeholder = state.searchEnabled ? '노래 제목 또는 유튜브 링크' : '유튜브 링크 붙여넣기';
+
+  const now = $('now');
+  now.replaceChildren();
+  if (state.current) {
+    now.append(el('div', 'title', state.current.title), el('div', 'muted', '신청: ' + state.current.by));
+  } else {
+    now.append(el('div', 'muted', '재생 중인 곡이 없습니다. 첫 곡을 신청해 보세요.'));
+  }
+
+  $('queueHead').textContent = state.queue.length ? `다음 곡 (${state.queue.length})` : '다음 곡';
+  const list = $('queue');
+  list.replaceChildren();
+  if (!state.queue.length) list.append(el('li', 'muted', '대기 중인 곡이 없습니다.'));
+  state.queue.forEach((it, i) => {
+    const li = el('li');
+    const info = el('div', 'info');
+    info.append(el('div', 'title', it.title), el('div', 'muted', '신청: ' + it.by));
+    li.append(el('span', 'num', String(i + 1)), info);
+    if (isHost || mine.has(it.id)) {
+      const b = el('button', 'small', '삭제');
+      b.onclick = () => post('/api/remove', { id: it.id }).catch((e) => setMsg(e.message, true));
+      li.append(b);
+    }
+    list.append(li);
+  });
+
+  $('skipBtn').disabled = !state.current;
+}
+
+// ---- 곡 신청 ----
+async function addVideo(payload) {
+  const { added } = await post('/api/add', { ...payload, name: $('name').value });
+  mine.add(added.id);
+  store.set('mine', JSON.stringify([...mine].slice(-300)));
+  $('input').value = '';
+  $('results').replaceChildren();
+  setMsg(`추가했습니다: ${added.title}`);
+  render();
+}
+
+$('addForm').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const text = $('input').value.trim();
+  if (!text) return;
+  $('addBtn').disabled = true;
+  $('results').replaceChildren();
+  try {
+    if (/youtu\.?be/i.test(text)) {
+      setMsg('추가하는 중…');
+      await addVideo({ input: text });
+    } else if (!state.searchEnabled) {
+      setMsg('제목 검색이 아직 설정되지 않았습니다. 유튜브 링크를 붙여넣어 주세요.', true);
+    } else {
+      setMsg('검색하는 중…');
+      const { results } = await post('/api/search', { q: text });
+      if (!results.length) setMsg('검색 결과가 없습니다.', true);
+      else {
+        setMsg('추가할 곡을 고르세요.');
+        for (const r of results) {
+          const li = el('li');
+          const img = el('img');
+          img.src = r.thumb; img.alt = '';
+          const info = el('div');
+          info.append(el('div', 'title', r.title), el('div', 'muted', r.channel));
+          li.append(img, info);
+          li.onclick = () => addVideo({ videoId: r.videoId }).catch((e) => setMsg(e.message, true));
+          $('results').append(li);
+        }
+      }
+    }
+  } catch (e) {
+    setMsg(e.message, true);
+  } finally {
+    $('addBtn').disabled = false;
+  }
+});
+
+// ---- 재생 화면 (유튜브 공식 플레이어) ----
+let player = null, playerReady = false, loadedId = null;
+
+function syncPlayer() {
+  if (!playerReady) return;
+  const cur = state.current;
+  if ((cur && cur.id) === loadedId) return;
+  loadedId = cur ? cur.id : null;
+  if (cur) player.loadVideoById(cur.videoId);
+  else player.stopVideo();
+}
+
+function finished(id) {
+  if (id) post('/api/next', { id }).catch(() => {});
+}
+
+function startPlayer() {
+  $('startBtn').disabled = true;
+  $('startBtn').textContent = '불러오는 중…';
+  window.onYouTubeIframeAPIReady = () => {
+    player = new YT.Player('player', {
+      playerVars: { autoplay: 1, playsinline: 1, rel: 0 },
+      events: {
+        onReady() {
+          playerReady = true;
+          $('startOverlay').classList.add('hidden');
+          syncPlayer();
+        },
+        onStateChange(e) {
+          if (e.data === YT.PlayerState.ENDED) finished(loadedId);
+        },
+        onError() {
+          // 삭제됐거나 외부 재생이 막힌 영상: 잠시 뒤 다음 곡으로
+          const id = loadedId;
+          setMsg('재생할 수 없는 영상이라 다음 곡으로 넘어갑니다.', true);
+          setTimeout(() => finished(id), 2000);
+        },
+      },
+    });
+  };
+  const s = document.createElement('script');
+  s.src = 'https://www.youtube.com/iframe_api';
+  s.onerror = () => {
+    $('startBtn').disabled = false;
+    $('startBtn').textContent = '다시 시도';
+  };
+  document.head.append(s);
+}
+
+if (isHost) {
+  $('heading').textContent = '신청곡 대기열 · 재생 화면';
+  $('hostOnly').classList.remove('hidden');
+  $('startBtn').onclick = startPlayer;
+  $('skipBtn').onclick = () => finished(state.current && state.current.id);
+  const isLocal = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  if (!isLocal) {
+    // 인터넷에 배포된 경우: 지금 접속한 주소가 곧 신청 주소
+    $('share').append('신청 주소: ', el('code', null, location.origin + '/'));
+  } else {
+    fetch('/api/info').then((r) => r.json()).then((info) => {
+      if (!info.addresses.length) return;
+      $('share').append('신청 주소: ', el('code', null, info.addresses[0]));
+    }).catch(() => {});
+  }
+}
+
+// ---- 실시간 동기화 (끊기면 브라우저가 자동으로 다시 연결) ----
+const es = new EventSource('/api/events');
+es.onmessage = (e) => {
+  state = JSON.parse(e.data);
+  render();
+  if (isHost) syncPlayer();
+};
+render();
+</script>
+</body>
+</html>
