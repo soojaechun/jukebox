@@ -616,10 +616,38 @@ async function connect() {
   if (es) es.close();
   es = new EventSource('/api/events');
   es.onmessage = (e) => {
-    state = JSON.parse(e.data);
+    const next = JSON.parse(e.data);
+    if (isHost && keepBackup(next)) return; // 복구를 요청했으면 되살아난 대기열이 곧 다시 옴
+    state = next;
     render();
     if (isHost) syncPlayer();
   };
+}
+
+// ---- 재생 화면 전용: 서버가 잠들지 않게 하고, 재시작으로 사라진 대기열을 되살림 ----
+const BACKUP_MAX_AGE = 12 * 60 * 60 * 1000; // 이보다 오래된 사본은 되살리지 않음
+// 받은 상태를 사본으로 저장. 서버가 새로 켜진 것을 알아채면 사본을 서버에 다시 올리고 true 를 돌려줌
+function keepBackup(next) {
+  let saved = null;
+  try { saved = JSON.parse(store.get('backup', 'null')); } catch {}
+  const pack = (s) => JSON.stringify({ bootId: next.bootId, at: Date.now(), current: s.current, queue: s.queue, repeat: s.repeat });
+  const restart = saved && saved.bootId !== next.bootId && (saved.current || (saved.queue || []).length) &&
+    Date.now() - saved.at < BACKUP_MAX_AGE;
+  if (!restart) { store.set('backup', pack(next)); return false; }
+  store.set('backup', pack(saved)); // 같은 재시작에 대해 두 번 올리지 않도록 표시
+  post('/api/restore', { current: saved.current, queue: saved.queue, repeat: saved.repeat })
+    .then((r) => {
+      if (r.restored) setMsg('서버가 다시 켜져 대기열을 되살렸습니다.');
+      else connect(); // 다른 재생 화면이 이미 되살림: 최신 상태를 다시 받음
+    })
+    .catch((err) => { setMsg('대기열을 되살리지 못했습니다: ' + err.message, true); connect(); });
+  return true;
+}
+if (isHost) {
+  setInterval(() => {
+    fetch('/api/ping').catch(() => {});
+    if (es && es.readyState === 2) connect(); // 배포 등으로 연결이 완전히 끊겼으면 다시 연결
+  }, 4 * 60 * 1000);
 }
 // ---- 화면 맞춤: 가로로 넓은 창에서는 1760x866 무대를 창 크기에 맞게 통째로 확대·축소 ----
 // 신청 화면은 조작 버튼이 없어 무대가 더 낮음 (왼쪽 카드 높이 720)

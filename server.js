@@ -78,15 +78,20 @@ function recordFailure(ip) {
   if (failures.size > 5000) failures.clear();
 }
 
-// ---- 상태 (메모리에만 보관: 서버를 끄면 초기화) ----
+// ---- 상태 (메모리에만 보관: 서버를 끄면 초기화. 재생 화면이 사본을 갖고 있다가 /api/restore 로 되살림) ----
+const BOOT_ID = crypto.randomUUID(); // 서버가 새로 켜질 때마다 바뀜 → 재생 화면이 재시작을 알아챔
+let restored = false;                // 복구는 서버가 켜진 뒤 한 번만
 let current = null; // { id, videoId, title, by }
-let queue = [];     // 같은 형태 + ownerId (ownerId 는 클라이언트에 보내지 않음)
+let queue = [];     // 같은 형태. owner 는 신청자 clientId 의 해시 (원래 값은 알 수 없어 공개해도 됨)
 let repeat = 'off';  // 'off' | 'all'(끝난 곡을 대기열 맨 뒤로) | 'one'(지금 곡 계속 반복)
 const clients = new Set();
 
-const publicItem = (it) => it && { id: it.id, videoId: it.videoId, title: it.title, by: it.by };
+const ownerKey = (clientId) => crypto.createHash('sha256').update(String(clientId || '').slice(0, 64)).digest('hex');
+const publicItem = (it) => it && { id: it.id, videoId: it.videoId, title: it.title, by: it.by, owner: it.owner };
 const snapshot = () =>
-  JSON.stringify({ current: publicItem(current), queue: queue.map(publicItem), repeat, searchEnabled: !!API_KEY });
+  JSON.stringify({
+    bootId: BOOT_ID, current: publicItem(current), queue: queue.map(publicItem), repeat, searchEnabled: !!API_KEY,
+  });
 
 function broadcast() {
   const msg = `data: ${snapshot()}\n\n`;
@@ -172,7 +177,7 @@ function readBody(req) {
     let data = '';
     req.on('data', (c) => {
       data += c;
-      if (data.length > 10_000) {
+      if (data.length > 300_000) {
         reject(new UserError('요청이 너무 큽니다.'));
         req.destroy();
       }
@@ -224,7 +229,7 @@ const api = {
       videoId,
       title,
       by: String(body.name || '').trim().slice(0, 20) || '익명',
-      ownerId: String(body.clientId || '').slice(0, 64),
+      owner: ownerKey(body.clientId),
     };
     if (current) queue.push(item);
     else current = item;
@@ -237,7 +242,7 @@ const api = {
     const i = queue.findIndex((it) => it.id === body.id);
     if (i === -1) return { ok: true };
     const asHost = !!body.host && isHost(req);
-    if (!asHost && queue[i].ownerId !== String(body.clientId || '')) throw new UserError('본인이 신청한 곡만 지울 수 있습니다.');
+    if (!asHost && queue[i].owner !== ownerKey(body.clientId)) throw new UserError('본인이 신청한 곡만 지울 수 있습니다.');
     queue.splice(i, 1);
     broadcast();
     return { ok: true };
@@ -285,6 +290,37 @@ const api = {
       broadcast();
     }
     return { ok: true };
+  },
+
+  // 재생 화면이 몇 분마다 부름: 무료 서버가 "요청 없음"으로 잠들지 않게 함
+  async 'GET /api/ping'() {
+    return { ok: true };
+  },
+
+  // 서버가 새로 켜져 대기열이 사라졌을 때, 재생 화면이 갖고 있던 사본으로 되살림 (진행자 전용, 켜진 뒤 한 번만)
+  async 'POST /api/restore'(body, req) {
+    if (!body.host || !isHost(req)) throw new UserError('진행자만 복구할 수 있습니다.');
+    if (restored) return { ok: true, restored: false };
+    restored = true;
+    const clean = (it) =>
+      it && ID_RE.test(it.videoId || '') && {
+        id: /^[0-9a-f-]{36}$/.test(it.id || '') ? it.id : crypto.randomUUID(),
+        videoId: it.videoId,
+        title: String(it.title || '제목 없음').slice(0, 200),
+        by: String(it.by || '').trim().slice(0, 20) || '익명',
+        owner: /^[0-9a-f]{64}$/.test(it.owner || '') ? it.owner : '',
+      };
+    const saved = [body.current, ...(Array.isArray(body.queue) ? body.queue : [])].map(clean).filter(Boolean);
+    // 복구 전에 누가 새로 신청한 곡이 있으면 되살린 곡들 뒤에 붙임
+    const seen = new Set();
+    const all = [...saved, ...(current ? [current] : []), ...queue]
+      .filter((it) => !seen.has(it.id) && seen.add(it.id))
+      .slice(0, MAX_QUEUE + 1);
+    current = all.shift() || null;
+    queue = all;
+    if (['off', 'all', 'one'].includes(body.repeat)) repeat = body.repeat;
+    broadcast();
+    return { ok: true, restored: true };
   },
 
   async 'GET /api/info'(body, req) {
