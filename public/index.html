@@ -161,8 +161,6 @@
   .btn:disabled { opacity: .5; cursor: default; }
   .row { display: flex; gap: 8px; }
   .row > input { flex: 1; min-width: 0; }
-  #quota { float: right; font-weight: 500; letter-spacing: 0; opacity: .75; }
-  #quota.low { color: var(--danger); opacity: 1; }
   #msg { min-height: 22px; margin-top: 8px; font-size: 14px; color: var(--ink-soft); }
   #msg.error, #lockMsg { color: var(--danger); }
 
@@ -252,7 +250,7 @@
 
     <!-- 오른쪽: 곡 신청과 대기열 -->
     <section class="glass side">
-      <h2>곡 신청<span id="quota"></span></h2>
+      <h2>곡 신청</h2>
       <form class="row" id="addForm">
         <input type="text" id="input" maxlength="300" autocomplete="off">
         <button class="btn" id="addBtn">추가</button>
@@ -353,9 +351,6 @@ function setMsg(text, isError) {
 // ---- 화면 그리기 ----
 let shownVideo = null;
 function render() {
-  const left = state.searchLeft;
-  $('quota').textContent = left == null ? '' : `오늘 제목 검색 ${left}/${state.searchLimit}회 남음`;
-  $('quota').classList.toggle('low', left != null && left <= 10);
   $('input').placeholder = state.searchEnabled ? '노래 제목을 쓰거나 유튜브 링크를 붙여넣으세요' : '유튜브 링크를 붙여넣으세요';
 
   // 왼쪽 카드
@@ -635,17 +630,14 @@ const BACKUP_MAX_AGE = 12 * 60 * 60 * 1000; // 이보다 오래된 사본은 되
 function keepBackup(next) {
   let saved = null;
   try { saved = JSON.parse(store.get('backup', 'null')); } catch {}
-  const pack = (s) => JSON.stringify({ bootId: next.bootId, at: Date.now(), current: s.current, queue: s.queue, repeat: s.repeat,
-    searchLeft: s.searchLeft, searchDay: s.searchDay });
-  const hadSongs = saved && (saved.current || (saved.queue || []).length);
-  const restart = saved && saved.bootId !== next.bootId && (hadSongs || saved.searchLeft < next.searchLimit) &&
+  const pack = (s) => JSON.stringify({ bootId: next.bootId, at: Date.now(), current: s.current, queue: s.queue, repeat: s.repeat });
+  const restart = saved && saved.bootId !== next.bootId && (saved.current || (saved.queue || []).length) &&
     Date.now() - saved.at < BACKUP_MAX_AGE;
   if (!restart) { store.set('backup', pack(next)); return false; }
   store.set('backup', pack(saved)); // 같은 재시작에 대해 두 번 올리지 않도록 표시
-  post('/api/restore', { current: saved.current, queue: saved.queue, repeat: saved.repeat,
-    searchLeft: saved.searchLeft, searchDay: saved.searchDay })
+  post('/api/restore', { current: saved.current, queue: saved.queue, repeat: saved.repeat })
     .then((r) => {
-      if (r.restored) { if (hadSongs) setMsg('서버가 다시 켜져 대기열을 되살렸습니다.'); }
+      if (r.restored) setMsg('서버가 다시 켜져 대기열을 되살렸습니다.');
       else connect(); // 다른 재생 화면이 이미 되살림: 최신 상태를 다시 받음
     })
     .catch((err) => { setMsg('대기열을 되살리지 못했습니다: ' + err.message, true); connect(); });

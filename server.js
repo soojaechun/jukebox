@@ -86,23 +86,11 @@ let queue = [];     // 같은 형태. owner 는 신청자 clientId 의 해시 (�
 let repeat = 'off';  // 'off' | 'all'(끝난 곡을 대기열 맨 뒤로) | 'one'(지금 곡 계속 반복)
 const clients = new Set();
 
-// 제목 검색 횟수: 유튜브는 남은 할당량을 알려주지 않으므로 이 서버가 직접 셈.
-// 할당량은 미국 태평양 시간 자정(한국 시간 오후 4~5시)에 다시 채워짐.
-const SEARCH_LIMIT = 100; // 하루 10,000 단위 ÷ 검색 한 번 100 단위
-const quotaDay = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date());
-let searchDay = quotaDay();
-let searchUsed = 0;
-function searchLeft() {
-  if (quotaDay() !== searchDay) { searchDay = quotaDay(); searchUsed = 0; }
-  return Math.max(0, SEARCH_LIMIT - searchUsed);
-}
-
 const ownerKey = (clientId) => crypto.createHash('sha256').update(String(clientId || '').slice(0, 64)).digest('hex');
 const publicItem = (it) => it && { id: it.id, videoId: it.videoId, title: it.title, by: it.by, owner: it.owner };
 const snapshot = () =>
   JSON.stringify({
     bootId: BOOT_ID, current: publicItem(current), queue: queue.map(publicItem), repeat, searchEnabled: !!API_KEY,
-    searchLeft: API_KEY ? searchLeft() : null, searchLimit: SEARCH_LIMIT, searchDay,
   });
 
 function broadcast() {
@@ -163,10 +151,6 @@ async function searchVideos(q) {
     part: 'snippet', type: 'video', videoEmbeddable: 'true', maxResults: '5', q, key: API_KEY,
   });
   const r = await fetch(u, { signal: AbortSignal.timeout(8000) });
-  searchLeft(); // 날짜가 바뀌었으면 먼저 초기화
-  if (r.status === 403) searchUsed = SEARCH_LIMIT; // 할당량 소진 (이 서버가 세지 못한 사용분이 있었던 경우 포함)
-  else if (r.ok) searchUsed++;
-  broadcast();
   if (r.status === 403) throw new UserError('오늘 검색 가능 횟수를 모두 썼거나 API 키에 문제가 있습니다. 링크로 추가해 주세요.');
   if (!r.ok) throw new UserError('검색에 실패했습니다. 잠시 후 다시 시도해 주세요.');
   const j = await r.json();
@@ -335,12 +319,6 @@ const api = {
     current = all.shift() || null;
     queue = all;
     if (['off', 'all', 'one'].includes(body.repeat)) repeat = body.repeat;
-    // 오늘 쓴 검색 횟수도 되살림
-    const left = Number(body.searchLeft);
-    if (body.searchDay === quotaDay() && Number.isInteger(left) && left >= 0 && left <= SEARCH_LIMIT) {
-      searchLeft();
-      searchUsed = Math.max(searchUsed, SEARCH_LIMIT - left);
-    }
     broadcast();
     return { ok: true, restored: true };
   },
